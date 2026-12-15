@@ -50,17 +50,25 @@ class ShellWorker(QThread):
                 pass
 
     def run(self) -> None:
-        client = paramiko.SSHClient()
+        client: paramiko.SSHClient | None = None
         known_hosts = app_dir() / "known_hosts.txt"
         try:
-            if known_hosts.exists():
-                client.load_host_keys(str(known_hosts))
-            client.set_missing_host_key_policy(_TrustOnFirstUsePolicy(known_hosts))
-            self._client = client
             last_error = ""
+            connected = False
             for port in self.cfg.ssh_ports:
                 if self._stop:
                     return
+                # Свежий клиент на порт: после фейла paramiko может не дать retry.
+                client = paramiko.SSHClient()
+                try:
+                    if known_hosts.exists():
+                        client.load_host_keys(str(known_hosts))
+                except (OSError, paramiko.SSHException) as exc:
+                    client.close()
+                    client = None
+                    self.error.emit(f"Не удалось прочитать known_hosts.txt: {exc}")
+                    return
+                client.set_missing_host_key_policy(_TrustOnFirstUsePolicy(known_hosts))
                 try:
                     client.connect(
                         hostname=self.cfg.router_host,
@@ -73,8 +81,12 @@ class ShellWorker(QThread):
                         banner_timeout=self.cfg.ssh_timeout,
                         auth_timeout=self.cfg.ssh_timeout,
                     )
+                    connected = True
+                    self._client = client
                     break
                 except paramiko.BadHostKeyException as exc:
+                    client.close()
+                    client = None
                     self.error.emit(
                         f"Ключ хоста {self.cfg.router_host}:{port} НЕ совпадает — возможна MITM-атака. "
                         f"Если роутер перепрошивали, удалите known_hosts.txt. ({exc})"
@@ -82,7 +94,9 @@ class ShellWorker(QThread):
                     return
                 except (paramiko.SSHException, OSError) as exc:
                     last_error = f"порт {port}: {exc}"
-            else:
+                    client.close()
+                    client = None
+            if not connected or client is None:
                 self.error.emit(f"Не удалось подключиться к SSH ({last_error})")
                 return
 
@@ -113,10 +127,11 @@ class ShellWorker(QThread):
         except Exception as exc:  # noqa: BLE001
             self.error.emit(str(exc))
         finally:
-            try:
-                client.close()
-            except Exception:  # noqa: BLE001
-                pass
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 class TerminalDialog(QDialog):
@@ -143,7 +158,7 @@ class TerminalDialog(QDialog):
 
         row = QHBoxLayout()
         self.input = QLineEdit()
-        self.input.setPlaceholderText("команда, например: cat /opt/etc/nfqws2/lists/list-general.list")
+        self.input.setPlaceholderText("команда, например: cat /opt/etc/nfqws2/lists/user.list")
         self.input.setFont(QFont("Consolas", 11))
         self.input.returnPressed.connect(self._send)
         row.addWidget(self.input, stretch=1)

@@ -11,13 +11,13 @@
       "id": "restart",
       "levels": ["SNI"],
       "title": "nfqws2 читает списки только на старте",
-      "text": "После правки списка движок нужно перезапустить: /opt/etc/init.d/S51nfqws2 restart. Проверять результат функционально (curl), а не по /proc/<pid>/cmdline — он усечён после --daemon."
+      "text": "После правки списка движок нужно перезапустить: Entware — /opt/etc/init.d/S51nfqws2 restart, OpenWrt — /etc/init.d/nfqws2-keenetic restart. Проверять результат функционально (curl), а не по /proc/<pid>/cmdline — он усечён после --daemon."
     },
     {
       "id": "badlist",
       "levels": ["SNI"],
       "title": "Не путать списки",
-      "text": "list-exclude*.list — обратный список (там обход выключается), auto.list защищён, list-google.list только для Google. Для общих SNI-доменов — list-general.list; list-general-user.list — только DoH-резолверы с префиксом ^."
+      "text": "Списки исключений (exclude.list, legacy list-exclude*.list) — обратные: там обход выключается. auto.list применяется только в режимах MODE_AUTO/MODE_ALL и наполняется автоматически, вручную туда не пишут. Для общих SNI-доменов — основной список user.list (в legacy-установках list-general.list). list-google.list только для Google; записи с префиксом ^ — это только DoH-резолверы."
     },
     {
       "id": "noextra",
@@ -53,7 +53,7 @@
       "id": "ipv6",
       "levels": ["*"],
       "title": "IPv6",
-      "text": "IPV6_ENABLED=0: если клиент получает IPv6, обход nfqws2 к нему не применяется вовсе."
+      "text": "Если в nfqws2.conf стоит IPV6_ENABLED=0, а клиент получает IPv6, обход nfqws2 к нему не применяется вовсе. В свежем nfqws2.conf по умолчанию IPV6_ENABLED=1 — проверяйте именно вашу установку."
     },
     {
       "id": "botapi",

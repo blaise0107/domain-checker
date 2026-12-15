@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any
 
 from ..config import Config
@@ -79,6 +80,12 @@ def _fmt_bc(target: dict[str, Any] | None) -> str:
         parts.append(f"ttfb={target['ttfb_ms']} мс")
     if target.get("connect_ms") not in (None, ""):
         parts.append(f"connect={target['connect_ms']} мс")
+    if target.get("total_ms") is not None:
+        parts.append(f"total={target['total_ms']} мс")
+    if target.get("size") is not None:
+        parts.append(f"size={target['size']}")
+    if target.get("remote_ip"):
+        parts.append(f"remote_ip={target['remote_ip']}")
     return ", ".join(parts) if parts else "пустой ответ"
 
 
@@ -111,12 +118,21 @@ def analyze(
     known = knowledge.lookup(hosts)
     known_level = _known_level(known, host)
 
-    list_status = str(data.get("lists", {}).get("status", "none"))
-    list_message = str(data.get("lists", {}).get("message", "Домен ни в одном списке nfqws2 не найден."))
-    list_matches = [m for m in data.get("lists", {}).get("matches", []) if m.get("host") == host]
+    lists_data = data.get("lists") or {}
+    list_status = str(lists_data.get("status", "none"))
+    list_message = str(lists_data.get("message", "Домен ни в одном списке nfqws2 не найден."))
+    # Куда добавлять SNI-записи: существующий legacy list-general приоритетнее,
+    # иначе актуальный user.list (Entware или OpenWrt — как нашёлся на роутере).
+    include_path = str(lists_data.get("include_path") or "/opt/etc/nfqws2/lists/user.list")
+    include_name = PurePosixPath(include_path).name or "user.list"
+    init_script = ("/etc/init.d/nfqws2-keenetic" if include_path.startswith("/etc/")
+                   else "/opt/etc/init.d/S51nfqws2")
+    dnsserver_path = ("/etc/nfqws2-strategy/dnsserver.json" if include_path.startswith("/etc/")
+                      else "/opt/etc/nfqws2-strategy/dnsserver.json")
+    list_matches = [m for m in (lists_data.get("matches") or []) if m.get("host") == host]
     general_match = [m for m in list_matches
-                     if m.get("short") == "list_general" and not m.get("doh_only")]
-    dns_matches = [m for m in data.get("dnsserver", {}).get("matches", []) if m.get("host") == host]
+                     if m.get("short") in {"list_general", "user"} and not m.get("doh_only")]
+    dns_matches = [m for m in ((data.get("dnsserver") or {}).get("matches") or []) if m.get("host") == host]
     # НЕ подменять результат основного хоста первым попавшимся: чужой результат
     # (www, редирект, другой кандидат) привёл бы к неверному вердикту.
     bc_target = next((v for k, v in bc.get("targets", {}).items() if k == host), None)
@@ -148,8 +164,10 @@ def analyze(
         )
     )
     # Провал DNS-замера (ok=False, сетевая ошибка) НЕ подмена: подозрительным
-    # считаем только успешный пустой/мусорный ответ.
-    suspicious_dns = (dns_info.get("ok", False) and not ips) or any(_suspicious_ip(ip) for ip in ips)
+    # считаем только успешный пустой/мусорный ответ. Панель >= 1.9 дополнительно
+    # помечает заблокированные ответы полем blocked.
+    dns_blocked = bool(dns_info.get("blocked"))
+    suspicious_dns = dns_blocked or (dns_info.get("ok", False) and not ips) or any(_suspicious_ip(ip) for ip in ips)
 
     # ---------- выбор уровня ----------
     confidence = "высокая"
@@ -175,7 +193,7 @@ def analyze(
                     "(1.1.1.1/8.8.8.8), но DNS роутера вернул реальный IP — "
                     "домен существует. Это особенность изоляции BlockCheck или подмена DNS, "
                     "а не NXDOMAIN. Для самого сайта достаточно DNS-правила/релея; "
-                    "если TLS висит — дополнительно list-general.list."]
+                    f"если TLS висит — дополнительно {include_name}."]
     elif not bc.get("ok", False) or not data.get("panel_ok", False):
         level = known_level or "UNKNOWN"
         confidence = "низкая"
@@ -187,6 +205,14 @@ def analyze(
             warnings.append("BlockCheck завершился ошибкой — вердикт построен по базе знаний "
                             "и косвенным признакам. Повторите проверку в спокойные моменты: "
                             "сбой изоляции часто вызван переподключением PPPoE или рестартом nfqws2.")
+    elif verdict_word == "local_error":
+        # Панель >= 1.9: локальная ошибка песочницы (blocked=false, но замер
+        # невалиден) — это НЕ «всё в порядке».
+        level = known_level or "UNKNOWN"
+        confidence = "низкая"
+        warnings = ["BlockCheck завершился локальной ошибкой панели (local_error) — "
+                    "замер невалиден, вердикт построен по базе знаний. "
+                    "Повторите проверку в спокойные моменты."]
     elif not blocked and bc.get("ok", False):
         # Провайдер НЕ блокирует (BlockCheck получил ответ 200/301/302/403).
         # conntrack здесь НЕ доказательство блокировки: SYN_SENT на один из IP
@@ -225,6 +251,16 @@ def analyze(
         # подставной DNS-адрес — следствие подмены DNS, а не IP-блока.
         level = "DNS"
         warnings = []
+    elif blocked and verdict_word in {"cap16k", "reset"}:
+        # Панель >= 1.9: обрыв/усечение после DPI-инспекции — это SNI-слой,
+        # conntrack здесь не доказательство IP-блока.
+        level = "SNI"
+        warnings = []
+    elif blocked and verdict_word == "refused":
+        level = "IP"
+        confidence = "средняя"
+        warnings = ["Соединение отклонено (refused) до целевого адреса — признак "
+                    "блока по IP/порту. Подтвердите в conntrack: SYN_SENT / unreplied / 0 байт."]
     elif ip_proof:
         level = "IP"
         warnings = []
@@ -274,12 +310,19 @@ def analyze(
     if bc_err:
         bc_value += f" · {bc_err[:200]}"
     evidence.append((f"BlockCheck: {host}", bc_value,
-                     "bad" if (nxdomain or blocked) else ("ok" if bc.get("ok") else "bad")))
+                     "bad" if (nxdomain or blocked or verdict_word == "local_error")
+                     else ("ok" if bc.get("ok") else "bad")))
     dns_value = ", ".join(ips) if ips else (dns_info.get("error") or "нет ответа")
     if dns_info.get("route"):
         dns_value += f" · маршрут: {dns_info['route']}"
     if dns_info.get("upstream"):
         dns_value += f" · апстрим: {dns_info['upstream']}"
+    if dns_blocked:
+        block_bits = [f"категория: {dns_info.get('block_category')}" if dns_info.get("block_category") else "",
+                      f"источник: {dns_info.get('block_source')}" if dns_info.get("block_source") else "",
+                      f"правило: {dns_info.get('block_rule')}" if dns_info.get("block_rule") else "",
+                      f"домен: {dns_info.get('block_domain')}" if dns_info.get("block_domain") else ""]
+        dns_value += " · панель помечает ответ как заблокированный (" + "; ".join(b for b in block_bits if b) + ")"
     evidence.append((f"DNS A: {host}", dns_value, "ok" if ips and not suspicious_dns else "warn"))
     if ip_proof:
         proof = ip_proof[0]
@@ -312,7 +355,7 @@ def analyze(
                  "ничего не изменят. Проверьте опечатку, зону (.ru/.com) и существует ли сайт вообще.",
         ))
 
-    if level == "SNI":
+    elif level == "SNI":
         already = bool(general_match or [
             m for m in list_matches
             if m.get("short") == "list_general_user" and not m.get("doh_only")
@@ -321,22 +364,23 @@ def analyze(
         # родительский registrable domain (forum.ru-board.com != ru-board.com).
         line = host if already or _is_doh(host) else base
         commands = (
-            "L=/opt/etc/nfqws2/lists/list-general.list\n"
-            f'cp -a "$L" "/opt/var/backup-$(date +%Y%m%d-%H%M%S).list"\n'
+            f"L={include_path}\n"
+            f'cp -a "$L" "$L.bak-$(date +%Y%m%d-%H%M%S)"\n'
             f'grep -qx "{line}" "$L" || echo "{line}" >> "$L"\n'
-            "/opt/etc/init.d/S51nfqws2 restart"
+            f"{init_script} restart"
         )
         actions.append(Action(
             kind="nfqws2",
             title="Список nfqws2 — основной SNI-список",
-            path="/opt/etc/nfqws2/lists/list-general.list",
+            path=include_path,
             line=line,
             commands=commands,
             note=("Домен уже присутствует — повторное добавление no-op. "
                   if already else "")
             + ("Запись без префикса покрывает поддомены. " if line == base else "")
-            + "Не путать с list-exclude*.list (там обход выключается), auto.list и list-google.list. "
-              "После рестарта проверить функционально: curl -s -o NUL -w \"HTTP=%{http_code} connect=%{time_connect}s\" "
+            + "Не путать со списками исключений (exclude.list / list-exclude*.list — там обход "
+              "выключается), auto.list (применяется не во всех режимах) и list-google.list. "
+              "После рестарта проверить функционально: curl -s -o /dev/null -w \"HTTP=%{http_code} connect=%{time_connect}s\" "
               f"https://{host}/",
             url=cfg.panel_url,
         ))
@@ -346,7 +390,7 @@ def analyze(
             actions.append(Action(
                 kind="dns",
                 title="Дополнительно: DNS-правило (оба слоя)",
-                path="/opt/etc/nfqws2-strategy/dnsserver.json",
+                path=dnsserver_path,
                 line=f"{base} + «включая поддомены»",
                 note="В истории сети были случаи, когда требовались оба слоя (mistral.ai): "
                      "сначала DNS-правило, затем список. Если после списка не заработает — вернитесь к правилу.",
@@ -366,10 +410,19 @@ def analyze(
         if dns_matches:
             upstreams = []
             for m in dns_matches[:3]:
-                up = (m.get("rule") or {}).get("upstream") or {}
-                address = up.get("address") if isinstance(up, dict) else None
-                if address and address not in upstreams:
-                    upstreams.append(address)
+                rule = m.get("rule") or {}
+                candidates: list[Any] = [(rule.get("upstream") or {}).get("address")
+                                         if isinstance(rule.get("upstream"), dict) else None]
+                pool = rule.get("pool") or []
+                for pool_item in pool if isinstance(pool, list) else []:
+                    if isinstance(pool_item, dict):
+                        up = pool_item.get("upstream") if isinstance(pool_item.get("upstream"), dict) else {}
+                        candidates.append(pool_item.get("address") or up.get("address"))
+                    elif isinstance(pool_item, str):
+                        candidates.append(pool_item)
+                for address in candidates:
+                    if address and address not in upstreams:
+                        upstreams.append(address)
             note += (" Для этого домена правило уже настроено" +
                      (f" (апстрим: {', '.join(upstreams)})" if upstreams else "") +
                      ". Если сайт открывается — ничего менять не нужно; туннель здесь не нужен.")
@@ -377,7 +430,7 @@ def analyze(
             kind="dns",
             title=("DNS-правило уже настроено — проверьте, что всё работает"
                    if dns_matches else "DNS Server → доменное правило"),
-            path="/opt/etc/nfqws2-strategy/dnsserver.json",
+            path=dnsserver_path,
             line=host,
             note=note,
             url=cfg.panel_url,
@@ -386,11 +439,11 @@ def analyze(
             actions.append(Action(
                 kind="nfqws2",
                 title="Если DNS-правило не поможет — добавить в список",
-                path="/opt/etc/nfqws2/lists/list-general.list",
+                path=include_path,
                 line=base,
-                commands=("L=/opt/etc/nfqws2/lists/list-general.list\n"
+                commands=(f"L={include_path}\n"
                           f'grep -qx "{base}" "$L" || echo "{base}" >> "$L"\n'
-                          "/opt/etc/init.d/S51nfqws2 restart"),
+                          f"{init_script} restart"),
                 note="По эталонным замерам для этого домена требовался и второй слой.",
                 url=cfg.panel_url,
             ))
@@ -430,7 +483,8 @@ def analyze(
             kind="info",
             title="Проверьте доступность роутера",
             note="Подключитесь к сети Keenetic и повторите проверку. "
-                 "Панель: http://192.168.1.1:8090, SSH Entware (доступ задаётся в Настройках), порт 222 (фолбэк 22).",
+                 f"Панель: {cfg.panel_url}, SSH (доступ задаётся в Настройках): "
+                 f"{cfg.ssh_user}@{cfg.router_host}, порты {', '.join(str(p) for p in cfg.ssh_ports)}.",
             url=cfg.panel_url,
         ))
 
@@ -446,7 +500,7 @@ def analyze(
     ]
 
     if level == "SNI":
-        headline = f"Добавить {base} в list-general.list"
+        headline = f"Добавить {base} в {include_name}"
     elif level == "DNS":
         headline = f"Добавить DNS-правило для {host}"
     elif level == "IP":

@@ -89,7 +89,9 @@ def load_history() -> list[dict]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        return [x for x in data if isinstance(x, dict)]
     except (OSError, ValueError):
         return []
 

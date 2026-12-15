@@ -40,6 +40,20 @@ class ListConflictTests(unittest.TestCase):
         r = classify_list_status([place("list_general_user", "^dns.google", doh_only=True)])
         self.assertEqual(r["status"], "wrong_doh")
 
+    def test_ok_user_list_new_names(self):
+        r = classify_list_status([place("user")])
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("user.list", r["message"])
+
+    def test_ok_auto_only_new_names(self):
+        r = classify_list_status([place("auto")])
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("auto.list", r["message"])
+
+    def test_conflict_user_and_exclude_new_names(self):
+        r = classify_list_status([place("user"), place("exclude")])
+        self.assertEqual(r["status"], "conflict")
+
     def test_doh_in_user_list_does_not_turn_ok(self):
         # ^-запись в list_general_user — это не обычный SNI-обход
         r = classify_list_status([place("list_general_user", "^dns.google", doh_only=True)])

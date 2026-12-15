@@ -39,6 +39,8 @@ class Pitfall:
         levels = data.get("levels", ["*"])
         if isinstance(levels, str):
             levels = [levels]
+        elif not isinstance(levels, (list, tuple)):
+            levels = ["*"]
         return cls(
             id=str(data.get("id", "")),
             levels=tuple(str(x).upper() for x in levels),
@@ -63,14 +65,24 @@ class Knowledge:
         pitfalls_file = base / "pitfalls.json"
         try:
             raw = json.loads(domains_file.read_text(encoding="utf-8"))
-            self.entries = [DomainEntry.from_dict(x) for x in raw.get("entries", [])]
-            self.source = str(raw.get("source", ""))
-        except (OSError, ValueError):
+            if isinstance(raw, dict):
+                entries = raw.get("entries", [])
+                self.entries = [
+                    DomainEntry.from_dict(x) for x in entries
+                    if isinstance(entries, list) and isinstance(x, dict)
+                ]
+                self.source = str(raw.get("source", ""))
+        except (OSError, ValueError, TypeError, AttributeError):
             self.entries = []
         try:
             raw = json.loads(pitfalls_file.read_text(encoding="utf-8"))
-            self.pitfalls = [Pitfall.from_dict(x) for x in raw.get("items", [])]
-        except (OSError, ValueError):
+            if isinstance(raw, dict):
+                items = raw.get("items", [])
+                self.pitfalls = [
+                    Pitfall.from_dict(x) for x in items
+                    if isinstance(items, list) and isinstance(x, dict)
+                ]
+        except (OSError, ValueError, TypeError, AttributeError):
             self.pitfalls = []
 
     def lookup(self, hosts: list[str]) -> list[DomainEntry]:

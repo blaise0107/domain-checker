@@ -26,7 +26,7 @@
 | Уровень | Признак | Что делать |
 |---|---|---|
 | **DNS** | резолвер отдаёт мусор/пусто | доменное правило DNS Server + «включая поддомены» |
-| **SNI** | IP верный, TLS висит/рвётся | `list-general.list` + рестарт nfqws2 |
+| **SNI** | IP верный, TLS висит/рвётся | основной список (`user.list`, в legacy — `list-general.list`) + рестарт nfqws2 |
 | **IP/порт** | conntrack `SYN_SENT`, `unreplied`, 0 байт | VPN/WARP-туннель (на клиенте) |
 | **Регион** | сайт отвечает «unsupported region» | на роутере не лечится |
 | **Нет блока** | `blocked=false`, 403/404 — не блок | роутер не трогать |
@@ -62,6 +62,24 @@ python -m PyInstaller build.spec --noconfirm
 Если SSH недоступен — приложение продолжает работать, но не сможет проверить, есть ли домен
 уже в списках и в `dnsserver.json`. Если недоступна панель — вердикт строится только по базе знаний
 и помечается как «низкая уверенность».
+
+## Совместимость с актуальными версиями
+
+Проверено по состоянию upstream на декабрь 2026:
+
+- **nfqws/nfqws2-keenetic ≥ 1.4 (проверено на 1.5.x)** — списки `user.list` / `auto.list` /
+  `exclude.list` / `ipset*.list`. Приложение читает оба поколения имён файлов
+  (и на Entware в `/opt/etc/nfqws2/lists/`, и на OpenWrt в `/etc/nfqws2/lists/`),
+  а SNI-подсказку ведёт туда, где список реально найден: если на роутере остался
+  legacy `list-general.list`, он и используется, иначе — `user.list`.
+- **nfqws/nfqws-keenetic-web ≥ 3.x (проверено на 3.1.x)** — панель по-прежнему на `:90`.
+  Приложение только открывает её по кнопке, API не дёргает.
+- **Omn1z/nfqws2-keenetic-strategy-selector ≥ 1.9 (проверено на 1.9.x)** — API на `:8090`
+  (`api/blockcheck`, `api/dnsserver/test`, `api/connections`) совместим; учтены новые
+  поля и вердикты BlockCheck (`cap16k`, `reset`, `refused`, `local_error`), статус
+  `cancelled`/`error`, поле DNS `blocked` и `include_subdomains`/`enabled` у правил
+  DNS Server. `dnsserver.json` читается из Entware (`/opt/etc/nfqws2-strategy/`) и
+  OpenWrt (`/etc/nfqws2-strategy/`).
 
 ## Что показывает карточка
 

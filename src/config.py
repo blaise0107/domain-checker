@@ -56,6 +56,8 @@ def load_config() -> Config:
         return cfg
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return cfg
         raw.pop("_comment", None)
         # save_password=False пишет ssh_password:"" — пустая строка не должна
         # затирать заводской пароль по умолчанию, иначе SSH ломается после
@@ -63,10 +65,17 @@ def load_config() -> Config:
         if not raw.get("ssh_password"):
             raw.pop("ssh_password", None)
         if "ssh_ports" in raw and isinstance(raw["ssh_ports"], list):
-            raw["ssh_ports"] = tuple(int(p) for p in raw["ssh_ports"])
+            try:
+                ports = tuple(int(p) for p in raw["ssh_ports"] if 1 <= int(p) <= 65535)
+            except (TypeError, ValueError):
+                ports = ()
+            if ports:
+                raw["ssh_ports"] = ports
+            else:
+                raw.pop("ssh_ports", None)
         known = {f for f in Config.__dataclass_fields__}
         cfg = replace(cfg, **{k: v for k, v in raw.items() if k in known})
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
     return cfg
 
@@ -85,12 +94,29 @@ def save_config(cfg: Config) -> tuple[bool, str]:
         return False, str(exc)
 
 
-# Пути на роутере (только чтение)
+# Пути на роутере (только чтение).
+# Поддерживаются оба поколения списков nfqws2:
+#  - актуальные (nfqws2-keenetic >= 1.4 / nfqws-keenetic-web >= 3.x):
+#    user.list, auto.list, exclude.list, ipset.list;
+#  - legacy (Strategy Selector / старые установки):
+#    list-general.list, list-general-user.list, list-exclude*.list, list-google.list.
+# Каталог Entware — /opt/etc/..., OpenWrt — /etc/...
 ROUTER_PATHS = {
     "list_general": "/opt/etc/nfqws2/lists/list-general.list",
     "list_general_user": "/opt/etc/nfqws2/lists/list-general-user.list",
     "list_exclude": "/opt/etc/nfqws2/lists/list-exclude.list",
     "list_exclude_user": "/opt/etc/nfqws2/lists/list-exclude-user.list",
     "list_google": "/opt/etc/nfqws2/lists/list-google.list",
+    "user_list": "/opt/etc/nfqws2/lists/user.list",
+    "auto_list": "/opt/etc/nfqws2/lists/auto.list",
+    "exclude_list": "/opt/etc/nfqws2/lists/exclude.list",
+    "ipset_list": "/opt/etc/nfqws2/lists/ipset.list",
+    "user_list_openwrt": "/etc/nfqws2/lists/user.list",
+    "auto_list_openwrt": "/etc/nfqws2/lists/auto.list",
+    "exclude_list_openwrt": "/etc/nfqws2/lists/exclude.list",
+    "list_general_openwrt": "/etc/nfqws2/lists/list-general.list",
     "dnsserver": "/opt/etc/nfqws2-strategy/dnsserver.json",
+    "dnsserver_openwrt": "/etc/nfqws2-strategy/dnsserver.json",
+    "init_entware": "/opt/etc/init.d/S51nfqws2",
+    "init_openwrt": "/etc/init.d/nfqws2-keenetic",
 }

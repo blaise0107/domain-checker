@@ -26,9 +26,14 @@ warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 # Роль каждого списка nfqws2: включает обход, выключает его, только Google.
+# Поддерживаются legacy-имена (list-general.*) и актуальные
+# (user.list / auto.list / exclude.list в nfqws2-keenetic >= 1.4).
 LIST_ROLES = {
+    "user": "include",
+    "auto": "include_auto",
     "list_general": "include",
     "list_general_user": "include",
+    "exclude": "exclude",
     "list_exclude": "exclude",
     "list_exclude_user": "exclude",
     "list_google": "google",
@@ -36,12 +41,62 @@ LIST_ROLES = {
 
 # Человеческие названия файлов для подсказок.
 LIST_NAMES = {
+    "user": "user.list",
+    "auto": "auto.list",
+    "exclude": "exclude.list",
     "list_general": "list-general.list",
     "list_general_user": "list-general-user.list",
     "list_exclude": "list-exclude.list",
     "list_exclude_user": "list-exclude-user.list",
     "list_google": "list-google.list",
 }
+
+# Источники списков: short -> пути в порядке приоритета (Entware, затем OpenWrt).
+LIST_SOURCES: dict[str, list[str]] = {
+    "user": [ROUTER_PATHS["user_list"], ROUTER_PATHS["user_list_openwrt"]],
+    "list_general": [ROUTER_PATHS["list_general"], ROUTER_PATHS["list_general_openwrt"]],
+    "list_general_user": [
+        "/opt/etc/nfqws2/lists/list-general-user.list",
+        "/etc/nfqws2/lists/list-general-user.list",
+    ],
+    "auto": [ROUTER_PATHS["auto_list"], ROUTER_PATHS["auto_list_openwrt"]],
+    "exclude": [ROUTER_PATHS["exclude_list"], ROUTER_PATHS["exclude_list_openwrt"]],
+    "list_exclude": [
+        "/opt/etc/nfqws2/lists/list-exclude.list",
+        "/etc/nfqws2/lists/list-exclude.list",
+    ],
+    "list_exclude_user": [
+        "/opt/etc/nfqws2/lists/list-exclude-user.list",
+        "/etc/nfqws2/lists/list-exclude-user.list",
+    ],
+    "list_google": [
+        "/opt/etc/nfqws2/lists/list-google.list",
+        "/etc/nfqws2/lists/list-google.list",
+    ],
+}
+
+# Куда добавлять SNI-домены, если ни один основной список не найден (свежая установка).
+DEFAULT_INCLUDE_PATH = ROUTER_PATHS["user_list"]
+
+
+def _dns_rule_matches(rule: dict[str, Any], host: str) -> bool:
+    """Совпадает ли включённое правило DNS Server с хостом.
+
+    Учитывает enabled=false (отключённое правило — не совпадение) и
+    include_subdomains=false (тогда поддомены не покрываются).
+    Отсутствие include_subdomains трактуем как True (legacy-поведение).
+    """
+    if rule.get("enabled") is False:
+        return False
+    domain = str(rule.get("domain") or rule.get("name") or rule.get("host") or "").strip().lower()
+    if not domain:
+        return False
+    clean = domain.lstrip("^").lstrip("*").lstrip(".")
+    if host.lower() == clean:
+        return True
+    if rule.get("include_subdomains") is False:
+        return False
+    return domain_matches(domain, host)
 
 
 def classify_list_status(placements: list[dict[str, Any]]) -> dict[str, Any]:
@@ -51,8 +106,8 @@ def classify_list_status(placements: list[dict[str, Any]]) -> dict[str, Any]:
     Возвращает {status, message, conflicts} где status:
       none | ok | wrong_exclude | wrong_google | wrong_doh | conflict
     """
-    roles = {p.get("short") for p in placements}
     includes = [p for p in placements if LIST_ROLES.get(p.get("short", "")) == "include" and not p.get("doh_only")]
+    autos = [p for p in placements if LIST_ROLES.get(p.get("short", "")) == "include_auto" and not p.get("doh_only")]
     excludes = [p for p in placements if LIST_ROLES.get(p.get("short", "")) == "exclude"]
     googles = [p for p in placements if LIST_ROLES.get(p.get("short", "")) == "google"]
     doh_only = [p for p in placements if p.get("doh_only")]
@@ -65,35 +120,46 @@ def classify_list_status(placements: list[dict[str, Any]]) -> dict[str, Any]:
                 seen.append(label)
         return "; ".join(seen)
 
-    if includes and excludes:
+    if (includes or autos) and excludes:
+        effective = includes + autos
         return {
             "status": "conflict",
-            "message": (f"КОНФЛИКТ: домен есть и в списке обхода ({describe(includes)}), "
+            "message": (f"КОНФЛИКТ: домен есть и в списке обхода ({describe(effective)}), "
                         f"и в списке исключений ({describe(excludes)}). "
                         "В списке исключений обход ВЫКЛЮЧАЕТСЯ — удалите оттуда эту запись."),
-            "conflicts": includes + excludes,
+            "conflicts": effective + excludes,
         }
     if excludes:
         return {
             "status": "wrong_exclude",
             "message": (f"Домен находится в списке исключений ({describe(excludes)}), "
                         "где обход nfqws2 ВЫКЛЮЧАЕТСЯ. Если сайт не открывается — уберите его оттуда "
-                        "и добавьте в list-general.list."),
+                        "и добавьте в основной список (user.list / legacy list-general.list)."),
             "conflicts": list(excludes),
         }
-    if googles and not includes:
+    if googles and not includes and not autos:
         return {
             "status": "wrong_google",
             "message": (f"Домен лежит в list-google.list ({describe(googles)}) — этот список только для "
-                        "доменов Google. Для обхода нужна запись в list-general.list."),
+                        "доменов Google. Для обхода нужна запись в основной список "
+                        "(user.list, в legacy — list-general.list)."),
             "conflicts": list(googles),
         }
-    if doh_only and not includes:
+    if doh_only and not includes and not autos:
         return {
             "status": "wrong_doh",
             "message": (f"Запись с префиксом ^ ({describe(doh_only)}) — это только DoH-резолверы. "
-                        "Для обычного сайта нужна запись без ^ в list-general.list."),
+                        "Для обычного сайта нужна запись без ^ в основной список "
+                        "(user.list, в legacy — list-general.list)."),
             "conflicts": list(doh_only),
+        }
+    if autos and not includes:
+        return {
+            "status": "ok",
+            "message": (f"Домен найден только в auto.list ({describe(autos)}) — он применяется, "
+                        "только если режим nfqws2 включает auto (MODE_AUTO/MODE_ALL). "
+                        "Для надёжности добавьте его также в основной список user.list."),
+            "conflicts": [],
         }
     if includes:
         return {
@@ -165,7 +231,7 @@ class RouterClient:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.session = requests.Session()
-        self.session.headers.update({"User-Agent": "DomainChecker/1.0"})
+        self.session.headers.update({"User-Agent": "DomainChecker/1.1.0"})
         self._ssh_cache: dict[str, dict[str, Any]] = {}
         self._ssh_failure: str | None = None
         self._ssh_mitm: bool = False
@@ -176,6 +242,8 @@ class RouterClient:
     def panel_status(self) -> tuple[bool, str]:
         try:
             resp = self.session.get(self.cfg.panel_url, timeout=min(4.0, self.cfg.http_timeout))
+            if resp.status_code >= 400:
+                return False, f"панель {self.cfg.panel_url} отвечает ошибкой (HTTP {resp.status_code})"
             return True, f"панель {self.cfg.panel_url} отвечает (HTTP {resp.status_code})"
         except RequestException as exc:
             return False, f"панель {self.cfg.panel_url} недоступна: {exc}"
@@ -230,6 +298,10 @@ class RouterClient:
         if data.get("error"):
             return True
         status = str(data.get("status", "")).lower()
+        # cancelled/error при done < total — терминальные состояния v1.9.x,
+        # иначе polling висел бы до blockcheck_timeout.
+        if status in {"cancelled", "canceled", "error"}:
+            return True
         if status in {"done", "complete", "completed", "finished", "ok"}:
             return True
         if any(key in data for key in ("running", "in_progress", "is_running")):
@@ -258,9 +330,14 @@ class RouterClient:
     @staticmethod
     def _parse_blockcheck(data: dict[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {"ok": True, "error": None, "targets": {}, "raw": data}
-        if data.get("error"):
+        status = str(data.get("status", "")).lower()
+        if status in {"cancelled", "canceled"}:
             result["ok"] = False
-            result["error"] = str(data["error"])
+            result["error"] = "проверка отменена"
+            return result
+        if status == "error" or data.get("error"):
+            result["ok"] = False
+            result["error"] = str(data.get("error") or "ошибка BlockCheck")
             return result
         targets = data.get("targets", [])
         if isinstance(targets, dict):
@@ -280,7 +357,12 @@ class RouterClient:
                 "blocked": item.get("blocked"),
                 "verdict": str(item.get("verdict", "")),
                 "code": item.get("code"),
+                "size": item.get("size"),
+                "speed_bps": item.get("speed_bps"),
+                "remote_ip": item.get("remote_ip"),
                 "ttfb_ms": item.get("ttfb_ms", item.get("ttfb")),
+                "total_ms": item.get("total_ms"),
+                # connect_ms есть только у старых панелей; у v1.9.x его нет.
                 "connect_ms": item.get("connect_ms", item.get("connect")),
                 "err": str(item.get("err", "") or ""),
             }
@@ -319,13 +401,22 @@ class RouterClient:
             if candidate not in ips:
                 ips.append(candidate)
         unique = [ip for ip in ips if ip != self.cfg.router_host]
+        d = data if isinstance(data, dict) else {}
         return {
             "ok": not error,
             "error": str(error) if error else None,
             "ips": unique,
             "ip": unique[0] if unique else None,
-            "route": data.get("route") if isinstance(data, dict) else None,
-            "upstream": data.get("upstream") if isinstance(data, dict) else None,
+            "route": d.get("route"),
+            "upstream": d.get("upstream"),
+            # Strategy Selector >= 1.9: панель сама помечает заблокированные ответы.
+            "blocked": bool(d.get("blocked")),
+            "block_category": d.get("block_category"),
+            "block_rule": d.get("block_rule"),
+            "block_source": d.get("block_source"),
+            "block_domain": d.get("block_domain"),
+            "cached": d.get("cached"),
+            "duration_ms": d.get("duration_ms"),
             "raw": data,
         }
 
@@ -397,12 +488,19 @@ class RouterClient:
             self._ssh_client.close()
             self._ssh_client = None
         known_hosts = app_dir() / "known_hosts.txt"
-        client = paramiko.SSHClient()
-        if known_hosts.exists():
-            client.load_host_keys(str(known_hosts))
-        client.set_missing_host_key_policy(_TrustOnFirstUsePolicy(known_hosts))
         last_error = ""
         for port in self.cfg.ssh_ports:
+            # Свежий клиент на каждую попытку: после неудачного connect()
+            # paramiko не гарантирует повторное подключение тем же объектом.
+            client = paramiko.SSHClient()
+            try:
+                if known_hosts.exists():
+                    client.load_host_keys(str(known_hosts))
+            except (OSError, paramiko.SSHException) as exc:
+                client.close()
+                self._ssh_failure = f"Не удалось прочитать known_hosts.txt: {exc}"
+                return False
+            client.set_missing_host_key_policy(_TrustOnFirstUsePolicy(known_hosts))
             try:
                 client.connect(
                     hostname=self.cfg.router_host,
@@ -432,7 +530,7 @@ class RouterClient:
                 return False
             except (paramiko.SSHException, OSError) as exc:
                 last_error = f"порт {port}: {exc}"
-        client.close()
+                client.close()
         self._ssh_failure = f"SSH недоступен ({last_error})"
         return False
 
@@ -473,17 +571,29 @@ class RouterClient:
                 result["dns"][host] = self.dns_test(host, "A")
             result["connections"] = self.connections()
 
-        # Списки nfqws2
+        # Списки nfqws2: оба поколения имён, Entware и OpenWrt.
+        # Для каждого логического списка берём первый доступный путь;
+        # ssh_ok = прочитан хотя бы один файл (на свежей установке
+        # legacy-файлов нет — это не ошибка).
         list_matches: list[dict[str, str]] = []
         placements: list[dict[str, Any]] = []  # вхождения проверяемого (первого) хоста
         list_contents: dict[str, list[str]] = {}
-        ssh_ok = True
+        found_paths: dict[str, str] = {}
+        ssh_ok = False
         list_errors: list[str] = []
-        for key in ("list_general", "list_general_user", "list_exclude", "list_exclude_user", "list_google"):
-            path = ROUTER_PATHS[key]
-            data = self.cat(path)
-            if not data.get("ok"):
-                ssh_ok = False
+        for key, paths in LIST_SOURCES.items():
+            data: dict[str, Any] = {"ok": False, "error": "нет пути", "stdout": ""}
+            used_path = paths[0]
+            for path in paths:
+                attempt = self.cat(path)
+                if attempt.get("ok"):
+                    data = attempt
+                    used_path = path
+                    break
+            if data.get("ok"):
+                ssh_ok = True
+                found_paths[key] = used_path
+            else:
                 list_errors.append(f"{key}: {data.get('error')}")
             lines = [line.strip() for line in data.get("stdout", "").splitlines() if line.strip()]
             list_contents[key] = lines
@@ -493,19 +603,32 @@ class RouterClient:
                         continue
                     doh_only = line.startswith("^")
                     if domain_matches(line, host):
-                        item = {"file": path, "line": line, "host": host, "short": key,
+                        item = {"file": used_path, "line": line, "host": host, "short": key,
                                 "doh_only": doh_only}
                         list_matches.append(item)
                         if host == check_hosts[0]:
                             placements.append(item)
+        # Куда добавлять новые SNI-записи: существующий legacy list-general
+        # приоритетнее — не заставляем пользователя мигрировать списки.
+        if "list_general" in found_paths:
+            include_path = found_paths["list_general"]
+        elif "user" in found_paths:
+            include_path = found_paths["user"]
+        else:
+            include_path = DEFAULT_INCLUDE_PATH
         list_status = classify_list_status(placements)
         result["lists"] = {"ok": ssh_ok, "contents": list_contents, "matches": list_matches,
                            "errors": list_errors, "placements": placements,
+                           "found_paths": found_paths, "include_path": include_path,
                            "status": list_status["status"], "message": list_status["message"],
                            "conflicts": list_status["conflicts"]}
 
-        # dnsserver.json
+        # dnsserver.json (Entware, затем OpenWrt)
         dns_data = self.cat(ROUTER_PATHS["dnsserver"])
+        if not dns_data.get("ok"):
+            ow_data = self.cat(ROUTER_PATHS["dnsserver_openwrt"])
+            if ow_data.get("ok"):
+                dns_data = ow_data
         rules: list[dict[str, Any]] = []
         matches: list[dict[str, Any]] = []
         if dns_data.get("ok") and dns_data.get("stdout", "").strip():
@@ -517,9 +640,8 @@ class RouterClient:
                     if not isinstance(rule, dict):
                         continue
                     rules.append(rule)
-                    domain = str(rule.get("domain") or rule.get("name") or rule.get("host") or "")
                     for host in check_hosts:
-                        if domain and domain_matches(domain, host):
+                        if _dns_rule_matches(rule, host):
                             matches.append({"host": host, "rule": rule})
             except ValueError:
                 dns_data = {"ok": False, "error": "не удалось разобрать dnsserver.json", "stdout": ""}

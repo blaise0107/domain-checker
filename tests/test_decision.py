@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.config import Config  # noqa: E402
 from src.core.decision import analyze  # noqa: E402
 from src.core.knowledge import Knowledge  # noqa: E402
+from src.core.router import RouterClient  # noqa: E402
 
 
 def base_data(**overrides):
@@ -261,13 +262,103 @@ class DecisionTests(unittest.TestCase):
         self.assertFalse(_is_doh("playdoh.com"))
         self.assertTrue(_is_doh("dns.google"))
 
+    def test_nxdomain_has_single_action(self):
+        """NXDOMAIN: ровно одно info-действие, без лишнего UNKNOWN."""
+        data = base_data(
+            hosts=["www.1tvrrr.ru"],
+            blockcheck={"ok": True, "targets": {
+                "www.1tvrrr.ru": {"blocked": True, "verdict": "dns", "code": 0,
+                                  "err": 'lookup www.1tvrrr.ru on 8.8.8.8:53: no such host'}}},
+            dns={"www.1tvrrr.ru": {"ok": True, "ips": [], "route": "nfqws"}},
+            ip_addresses=[],
+        )
+        v = analyze("www.1tvrrr.ru", data, self.knowledge, self.cfg)
+        self.assertEqual(v.level, "NXDOMAIN")
+        self.assertEqual(len(v.actions), 1)
+        self.assertEqual(v.actions[0].kind, "info")
+        self.assertNotIn("доступность роутера", v.actions[0].title)
+
+    def test_v19_verdicts_cap16k_reset_refused_local(self):
+        """Strategy Selector >= 1.9: cap16k/reset -> SNI, refused -> IP, local_error -> UNKNOWN."""
+        syn = {"ok": True, "items": [{"dst": "1.1.1.1", "dport": "443", "state": "SYN_SENT",
+                                      "unreplied": True, "reply_bytes": 0}]}
+        for word in ("cap16k", "reset"):
+            data = base_data(
+                blockcheck={"ok": True, "targets": {
+                    "example.com": {"blocked": True, "verdict": word, "ttfb_ms": 0}}},
+                connections=syn)
+            v = analyze("example.com", data, self.knowledge, self.cfg)
+            self.assertEqual(v.level, "SNI", word)
+        data = base_data(blockcheck={"ok": True, "targets": {
+            "example.com": {"blocked": True, "verdict": "refused", "ttfb_ms": 0}}})
+        v = analyze("example.com", data, self.knowledge, self.cfg)
+        self.assertEqual(v.level, "IP")
+        self.assertEqual(v.confidence, "средняя")
+        data = base_data(blockcheck={"ok": True, "targets": {
+            "example.com": {"blocked": False, "verdict": "local_error", "ttfb_ms": 0}}})
+        v = analyze("example.com", data, self.knowledge, self.cfg)
+        self.assertEqual(v.level, "UNKNOWN")
+        self.assertEqual(v.confidence, "низкая")
+
+    def test_dns_blocked_flag_from_panel(self):
+        """DNS blocked=true от панели >= 1.9 -> DNS-вердикт даже при blocked=false."""
+        data = base_data(
+            blockcheck={"ok": True, "targets": {
+                "example.com": {"blocked": False, "verdict": "ok", "code": 200, "ttfb_ms": 20}}},
+            dns={"example.com": {"ok": True, "ips": ["1.1.1.1"], "blocked": True,
+                                 "block_category": "isp", "block_source": "rkn_list"}})
+        v = analyze("example.com", data, self.knowledge, self.cfg)
+        self.assertEqual(v.level, "DNS")
+        self.assertTrue(any("заблокированный" in value for _, value, _ in v.evidence))
+
+    def test_sni_action_uses_openwrt_include_path(self):
+        """OpenWrt: SNI-действие ведёт в /etc/nfqws2/lists/user.list и свой init-скрипт."""
+        data = base_data(
+            blockcheck={"ok": True, "targets": {
+                "example.com": {"blocked": True, "verdict": "timeout", "ttfb_ms": 0, "connect_ms": 12}}},
+            lists={"ok": True, "contents": {}, "matches": [], "status": "none",
+                   "message": "нет", "include_path": "/etc/nfqws2/lists/user.list"})
+        v = analyze("example.com", data, self.knowledge, self.cfg)
+        self.assertEqual(v.level, "SNI")
+        action = v.actions[0]
+        self.assertEqual(action.path, "/etc/nfqws2/lists/user.list")
+        self.assertIn("/etc/init.d/nfqws2-keenetic restart", action.commands)
+        self.assertEqual(v.title, "Добавить example.com в user.list")
+
+    def test_blockcheck_terminal_states_and_new_fields(self):
+        """cancelled/error терминальны; парсятся size/speed_bps/total_ms/remote_ip."""
+        self.assertTrue(RouterClient._blockcheck_done(
+            {"status": "cancelled", "done": 0, "total": 3}))
+        self.assertTrue(RouterClient._blockcheck_done({"status": "error", "done": 0, "total": 3}))
+        parsed = RouterClient._parse_blockcheck({"status": "cancelled", "targets": []})
+        self.assertFalse(parsed["ok"])
+        parsed = RouterClient._parse_blockcheck({"status": "done", "targets": [{
+            "host": "example.com", "blocked": True, "verdict": "cap16k", "code": 0,
+            "size": 16384, "speed_bps": 1234, "total_ms": 55, "remote_ip": "1.1.1.1"}]})
+        self.assertTrue(parsed["ok"])
+        target = parsed["targets"]["example.com"]
+        self.assertEqual(target["size"], 16384)
+        self.assertEqual(target["remote_ip"], "1.1.1.1")
+        self.assertIsNone(target["connect_ms"])
+
+    def test_dns_rule_matches_enabled_and_subdomains(self):
+        from src.core.router import _dns_rule_matches
+        self.assertFalse(_dns_rule_matches(
+            {"domain": "example.com", "enabled": False, "include_subdomains": True}, "example.com"))
+        self.assertFalse(_dns_rule_matches(
+            {"domain": "example.com", "enabled": True, "include_subdomains": False}, "www.example.com"))
+        self.assertTrue(_dns_rule_matches(
+            {"domain": "example.com", "enabled": True, "include_subdomains": False}, "example.com"))
+        self.assertTrue(_dns_rule_matches(
+            {"domain": "example.com"}, "www.example.com"))  # legacy: поля нет -> поддомены покрыты
+
     def test_report_contains_actions(self):
         data = base_data(blockcheck={"ok": True, "targets": {
             "example.com": {"blocked": True, "verdict": "timeout", "ttfb_ms": 0, "connect_ms": 12}}})
         v = analyze("example.com", data, self.knowledge, self.cfg)
         from src.core.report import build_markdown
         md = build_markdown(v)
-        self.assertIn("list-general.list", md)
+        self.assertIn("user.list", md)
         self.assertIn("Доказательства", md)
 
 

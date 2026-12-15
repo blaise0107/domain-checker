@@ -9,7 +9,8 @@
 - Репозиторий: `https://github.com/blaise0107/domain-checker` (ветка `main`).
 - Стек: Python 3.14, PySide6 6.12, requests, paramiko 5.0, PyInstaller 6.22; exe ~54 МБ.
 - Локально: папка `07_Domain_Checker` рядом с остальными разделами проекта.
-- Тесты: `python -m unittest discover -s tests -v` — сейчас **22/22**.
+- Тесты: `python -m unittest discover -s tests -v` — сейчас **56/56**.
+- Версия приложения: **1.1.0** (`src/__init__.py`). Совместимость upstream (дек. 2026): nfqws2-keenetic 1.5.x, nfqws-keenetic-web 3.1.x (панель `:90` — только ссылка), strategy-selector 1.9.x (API `:8090`).
 - Сборка: `python -m PyInstaller build.spec --noconfirm` → `dist/DomainChecker.exe`.
 
 Приложение **только читает** роутер и советует; конфиг не меняет. Ввод домена → вердикт об уровне блокировки + точное место правки + готовые команды + отчёт Markdown + история.
@@ -18,17 +19,19 @@
 
 | Источник | Что даёт |
 |---|---|
-| `:8090/api/blockcheck` (POST + polling `GET /api/blockcheck/{id}` по `done/total`) | `blocked`, `verdict`, `code`, `err`, `ttfb_ms` — эталон, выполняется на роутере |
-| `:8090/api/dnsserver/test` | A/AAAA, `route`, `upstream`, `answers` (обязательно поле `type`) |
+| `:8090/api/blockcheck` (POST + polling `GET /api/blockcheck/{id}`; терминальны `done>=total`, `cancelled`, `error`, `error`-поле) | `blocked`, `verdict` (`ok/timeout/reset/refused/cap16k/dns/error/local_error`), `code`, `err`, `ttfb_ms`, `size`, `speed_bps`, `total_ms`, `remote_ip` — эталон, выполняется на роутере; `connect_ms` есть только у старых панелей |
+| `:8090/api/dnsserver/test` | A/AAAA, `route`, `upstream`, `answers` (обязательно поле `type`), плюс `blocked`/`block_*` у панелей >= 1.9 |
 | `:8090/api/connections` | conntrack: `SYN_SENT` + `unreplied` + `reply_bytes=0` → доказательство IP-блока |
-| SSH Entware `:222` (фолбэк `:22`), `root` / заводской `keenetic` | чтение `list-general.list`, `list-general-user.list`, `list-exclude*`, `list-google.list`, `dnsserver.json` |
-| Панель `:90` | `nfqws-keenetic-web` (nfqws v1, обход РКН/YouTube) — только ссылка в GUI |
+| SSH Entware `:222` (фолбэк `:22`), `root` / заводской `keenetic` | чтение списков обоих поколений (`user.list`/`auto.list`/`exclude.list` и legacy `list-general*`, `list-exclude*`, `list-google.list`) в Entware (`/opt/etc/nfqws2/lists/`) и OpenWrt (`/etc/nfqws2/lists/`), `dnsserver.json` (Entware `/opt/etc/nfqws2-strategy/`, OpenWrt `/etc/nfqws2-strategy/`) |
+| Панель `:90` | `nfqws-keenetic-web` >= 3.x — только ссылка в GUI |
+
+SNI-действие ведёт в найденный на роутере список: legacy `list-general.list`, если он есть, иначе `user.list` (Entware или OpenWrt); init-скрипт подбирается по префиксу пути (`S51nfqws2` / `nfqws2-keenetic`).
 
 Безопасность SSH: `save_password=False` по умолчанию (пароль не пишется в `config.local.json`), ключ хоста сохраняется в `known_hosts.txt` по имени `[host]:port` и проверяется при следующих подключениях (TOFU-политика `_TrustOnFirstUsePolicy`).
 
 ## Уровни вердикта
 
-`SNI` → `list-general.list` + рестарт nfqws2; `DNS` → правило DNS Server (для геоблока OpenAI — релей `sync.bezmezhau.com`); `IP` → VPN/WARP-туннель (крайняя мера); `REGION` и `OK` → роутер не трогать; `NXDOMAIN` → домена не существует; `UNKNOWN` → нет данных.
+`SNI` → основной список (`user.list`, legacy `list-general.list`) + рестарт nfqws2; `DNS` → правило DNS Server (для геоблока OpenAI — релей `sync.bezmezhau.com`); `IP` → VPN/WARP-туннель (крайняя мера); `REGION` и `OK` → роутер не трогать; `NXDOMAIN` → домена не существует; `UNKNOWN` → нет данных. Новые BlockCheck-вердикты панели >= 1.9: `cap16k`/`reset` → SNI (приоритет выше conntrack), `refused` → IP (средняя уверенность), `local_error` → UNKNOWN (замер невалиден, не OK).
 
 Ключевые файлы: `src/core/decision.py` (движок), `src/core/router.py` (опрос), `src/config.py`, `src/core/normalize.py`, `src/core/knowledge.py` (`data/*.json`), `src/ui/main_window.py`, `src/core/report.py`.
 
@@ -78,7 +81,9 @@ Qwen всё-таки завершил аудит и выдал таблицу и
 
 Итог: **27 тестов** (5 новых регрессионных), живые прогоны chatgpt→DNS / telegram→IP / ozon→OK, exe пересобран. Qwen подтвердил, что все 5 известных ложных срабатываний (telegram/chatgpt/forum/ozon/1tvrrr) патчами сохраняются.
 
-Замечания Qwen без патчей (на усмотрение): `known_hosts.txt` может молча не сохраниться в read-only каталоге (Program Files) — TOFU тогда не persists; IDN-домены (пример.рф) пока отклоняются; `load_config` не валидирует типы; `curl -s -o NUL` в SNI-командах — `NUL` это Windows-нуль, в SSH роутера лучше `/dev/null` или пометка «выполнять на ПК».
+Замечания Qwen без патчей (на усмотрение): `known_hosts.txt` может молча не сохраниться в read-only каталоге (Program Files) — TOFU тогда не persists; IDN-домены (пример.рф) пока отклоняются.
+
+Обновление 1.1.0 (дек. 2026): синхронизация с upstream nfqws2-keenetic 1.5.x / strategy-selector 1.9.x — списки обоих поколений и OpenWrt-пути, терминальные `cancelled`/`error` у BlockCheck, вердикты `cap16k`/`reset`/`refused`/`local_error`, DNS `blocked`, `enabled`/`include_subdomains` у правил DNS Server, свежий SSH-клиент на каждый порт, guards от битых `config.local.json`/`data/*.json`/`history.json` (в т.ч. `load_config` больше не падает на не-dict), `curl -o /dev/null` вместо `NUL`. **56 тестов.**
 
 ⚠️ Qwen в `chat.qwen.ai` уперся в stateless-песочницу: между вызовами интерпретатора файлы исчезают (`/tmp/dc` → `exists: False`), он циклился на повторной генерации полных файлов (~208k символов) и не выдал финальный структурированный ответ. Если будете просить модель что-то проверить кодом — сразу говорите, что песочница stateless, и просите только точечные diff-блоки текстом.
 
@@ -88,7 +93,7 @@ Qwen всё-таки завершил аудит и выдал таблицу и
 |---|---|
 | `api.telegram.org` | реальный IP-блок: `SYN_SENT/unreplied/0 байт` + BlockCheck timeout → VPN/WARP — крайняя мера |
 | `chatgpt.com` | работает через DNS-релей; `SYN_SENT` на соседний IP релея — норма, не блок |
-| `forum.ru-board.com` | BlockCheck не резолвит через `1.1.1.1`, но DNS роутера даёт IP; домен уже в `list-general.list` |
+| `forum.ru-board.com` | BlockCheck не резолвит через `1.1.1.1`, но DNS роутера даёт IP; домен уже в основном SNI-списке |
 | `ozon.ru` | циклический редирект `?__rr=1` — не блок |
 | `1tvrrr.ru` | настоящий NXDOMAIN (не путать с предыдущим) |
 

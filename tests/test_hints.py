@@ -37,6 +37,21 @@ class HintTests(unittest.TestCase):
         _, _, summary = verdict_text(v, "novice")
         self.assertIn("это правильно", summary)
 
+    def test_novice_names_who_blocked_site(self):
+        cases = {
+            "SNI": "провайдер",
+            "DNS": "провайдер",
+            "IP": "провайдер",
+            "REGION": "сам сервис",
+            "OK": "никто",
+            "NXDOMAIN": "никто",
+            "UNKNOWN": "неясно",
+        }
+        for level, who in cases.items():
+            _, _, summary = verdict_text(make_verdict(level), "novice")
+            self.assertIn("КТО ЗАБЛОКИРОВАЛ МОЙ ЛЮБИМЫЙ САЙТ?", summary, level)
+            self.assertIn(who, summary.lower(), level)
+
     def test_pro_handles_null_matches(self):
         v = make_verdict("SNI", raw={
             "lists": {"ok": True, "matches": None},

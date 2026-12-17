@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from .. import SLOGAN
 from ..config import app_dir
 from .decision import Verdict
 
@@ -13,9 +14,9 @@ from .decision import Verdict
 def build_markdown(verdict: Verdict, timestamp: datetime | None = None) -> str:
     ts = (timestamp or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
     lines = [
-        f"# Проверка домена: {verdict.domain}",
+        f"# {SLOGAN} Проверка домена: {verdict.domain}",
         "",
-        f"*Дата: {ts}*",
+        f"*Дата: {ts} · Domain Checker (Keenetic + NFQWS2)*",
         "",
         f"## Вердикт: {verdict.level_title}",
         "",

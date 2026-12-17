@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
+from .. import SLOGAN
 from ..config import Config, load_config, resource_dir, save_config
 from ..core.decision import Verdict, analyze
 from ..core.knowledge import Knowledge
@@ -61,6 +62,7 @@ QTableWidget { background: #ffffff; gridline-color: #eceff1; border: 1px solid #
 QHeaderView::section { background: #eceff1; padding: 6px; font-weight: 600; border: 0; }
 QScrollArea { border: 0; }
 QPushButton:checked { background: #1565c0; color: white; }
+QLabel#slogan { color: #0d47a1; }
 """
 
 
@@ -215,7 +217,7 @@ class MainWindow(QMainWindow):
         self.verdict: Verdict | None = None
         self.markdown: str = ""
         self.worker: CheckWorker | None = None
-        self.setWindowTitle("Domain Checker — Keenetic / NFQWS2")
+        self.setWindowTitle(f"Domain Checker — Keenetic / NFQWS2 · {SLOGAN}")
         self.settings = QSettings("VPN_Router", "DomainChecker")
         self.resize(1280, 820)
         self._restore_geometry()
@@ -224,7 +226,7 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
         self.setStyleSheet(STYLE)
         self._build_ui()
-        self.statusBar().showMessage("Готово. Введите домен и нажмите Enter.")
+        self.statusBar().showMessage(f"{SLOGAN} Введите домен и нажмите Enter.")
 
     def _restore_geometry(self) -> None:
         raw = self.settings.value("geometry")
@@ -245,6 +247,11 @@ class MainWindow(QMainWindow):
         root.setSpacing(10)
 
         mode = mode_of(self.cfg)
+        self.slogan_label = QLabel(f"🔍 {SLOGAN}  ·  Domain Checker найдёт, кто виноват и что делать")
+        self.slogan_label.setObjectName("slogan")
+        self.slogan_label.setStyleSheet("font-size: 17px; font-weight: 800; padding: 2px 0 0 0;")
+        self.slogan_label.setToolTip(tooltip("slogan", mode))
+        root.addWidget(self.slogan_label)
         top = QHBoxLayout()
         self.domain_lbl = QLabel("Домен:")
         self.domain_lbl.setToolTip(tooltip("domain", mode))

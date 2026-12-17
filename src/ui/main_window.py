@@ -10,10 +10,11 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
-    QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
+    QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+    QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from ..config import Config, load_config, resource_dir, save_config
@@ -57,6 +58,7 @@ QTableWidget { background: #ffffff; gridline-color: #eceff1; border: 1px solid #
     border-radius: 5px; }
 QHeaderView::section { background: #eceff1; padding: 6px; font-weight: 600; border: 0; }
 QScrollArea { border: 0; }
+QPushButton:checked { background: #1565c0; color: white; }
 """
 
 
@@ -286,8 +288,50 @@ class MainWindow(QMainWindow):
         top.addWidget(self.history_btn)
         root.addLayout(top)
 
+        # Категории: простая навигация по разделам одного окна (без вкладок
+        # и скрытых страниц — клик прокручивает нужный раздел в видимую область).
+        self.cat_buttons: dict[str, QPushButton] = {}
+        self.cat_group = QButtonGroup(self)
+        self.cat_group.setExclusive(True)
+        cats = QHBoxLayout()
+        for key, label in (
+            ("check", "🔍 Проверка"),
+            ("actions", "🛠 Что делать"),
+            ("evidence", "📋 Доказательства"),
+            ("pitfalls", "⚠️ Подводные камни"),
+            ("panels", "🧭 Панели и отчёт"),
+        ):
+            btn = QPushButton(label)
+            btn.setProperty("class", "secondary")
+            btn.setCheckable(True)
+            btn.setToolTip(tooltip(f"cat_{key}", mode))
+            btn.clicked.connect(lambda checked=False, k=key: self._go_category(k))
+            self.cat_group.addButton(btn)
+            self.cat_buttons[key] = btn
+            cats.addWidget(btn)
+        cats.addStretch()
+        root.addLayout(cats)
+
+        saved_category = str(self.settings.value("category", "check"))
+        self.current_category = saved_category if saved_category in self.cat_buttons else "check"
+        self.cat_buttons[self.current_category].setChecked(True)
+
+        self.novice_hint = QLabel(
+            "Как пользоваться: 1) введите домен и нажмите «Проверить»  "
+            "2) прочитайте вердикт слева  3) выполните шаги в разделе «Что делать»  "
+            "4) нажмите «Проверить снова»."
+        )
+        self.novice_hint.setWordWrap(True)
+        self.novice_hint.setStyleSheet("color: #546e7a; font-style: italic;")
+        self.novice_hint.setToolTip(tooltip("novice_steps", mode))
+        self.novice_hint.setVisible(mode == "novice")
+        root.addWidget(self.novice_hint)
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self._left_pane())
+        self.left_scroll = QScrollArea()
+        self.left_scroll.setWidgetResizable(True)
+        self.left_scroll.setWidget(self._left_pane())
+        splitter.addWidget(self.left_scroll)
         splitter.addWidget(self._right_pane())
         splitter.setStretchFactor(0, 4)
         splitter.setStretchFactor(1, 5)
@@ -315,6 +359,11 @@ class MainWindow(QMainWindow):
         vf.addWidget(self.level_label)
         vf.addWidget(self.title_label)
         vf.addWidget(self.summary_label)
+        self.recheck_btn = QPushButton("Проверить снова")
+        self.recheck_btn.setProperty("class", "secondary")
+        self.recheck_btn.clicked.connect(self._on_check)
+        self.recheck_btn.setToolTip(tooltip("recheck", mode))
+        vf.addWidget(self.recheck_btn)
         layout.addWidget(self.verdict_frame)
 
         self.evidence_box = QGroupBox("Доказательства")
@@ -405,6 +454,7 @@ class MainWindow(QMainWindow):
         self.actions_layout.addWidget(self.report_box)
         self.actions_layout.addStretch()
         scroll.setWidget(widget)
+        self.right_scroll = scroll
         return scroll
 
     @staticmethod
@@ -412,6 +462,47 @@ class MainWindow(QMainWindow):
         bg, fg, border = LEVEL_COLORS.get(level, LEVEL_COLORS["UNKNOWN"])
         return (f"background: {bg}; border: 1px solid {border}; border-left: 5px solid {border}; "
                 f"border-radius: 6px; padding: 12px; color: {fg};")
+
+    @staticmethod
+    def _scroll_to(scroll: QScrollArea, widget: QWidget | None) -> None:
+        if widget is None:
+            return
+        try:
+            scroll.ensureWidgetVisible(widget, 0, 24)
+        except Exception:  # noqa: BLE001 — навигация не должна ронять окно
+            pass
+
+    def _go_category(self, key: str) -> None:
+        """Переход к разделу по категории: прокрутка нужной панели к виджету."""
+        if key not in self.cat_buttons:
+            key = "check"
+        self.current_category = key
+        self.cat_buttons[key].setChecked(True)
+        self.settings.setValue("category", key)
+        self.settings.sync()
+        if key == "check":
+            self._scroll_to(self.left_scroll, self.verdict_frame)
+        elif key == "actions":
+            target = getattr(self, "actions_header", None)
+            if target is not None:
+                self._scroll_to(self.right_scroll, target)
+            else:
+                self.right_scroll.verticalScrollBar().setValue(
+                    self.right_scroll.verticalScrollBar().minimum())
+        elif key == "evidence":
+            self._scroll_to(self.left_scroll, self.evidence_box)
+        elif key == "pitfalls":
+            self._scroll_to(self.left_scroll, self.warnings_box)
+        elif key == "panels":
+            self._scroll_to(self.right_scroll, self.report_box)
+
+    def _refresh_mode_hints(self, mode: str) -> None:
+        """Подсказки, зависящие от режима: строка новичка и тултипы категорий."""
+        self.novice_hint.setVisible(mode == "novice")
+        for key, btn in self.cat_buttons.items():
+            btn.setToolTip(tooltip(f"cat_{key}", mode))
+        if hasattr(self, "recheck_btn"):
+            self.recheck_btn.setToolTip(tooltip("recheck", mode))
 
     # ---------- проверка ----------
 
@@ -506,6 +597,7 @@ class MainWindow(QMainWindow):
         mode = mode_of(self.cfg)
         header = QLabel("Куда именно прописывать:")
         header.setToolTip(tooltip("actions", mode))
+        self.actions_header = header
         self.actions_layout.addWidget(header)
         for idx, action in enumerate(v.actions, 1):
             box = QGroupBox(f"{idx}. {action.title}")
@@ -604,9 +696,10 @@ class MainWindow(QMainWindow):
             (self.warnings_browser, "warnings"), (self.warnings_box, "warnings"),
             (self.warnings_open, "open_pitfalls"),
             (self.known_browser, "known"), (self.known_box, "known"), (self.known_open, "open_known"),
-            (self.level_label, "level_label"),
+            (self.level_label, "level_label"), (self.recheck_btn, "recheck"),
         ):
             widget.setToolTip(tooltip(key, mode))
+        self._refresh_mode_hints(mode)
         if self.verdict is not None:
             self._render_verdict(self.verdict)
         self.statusBar().showMessage(f"Режим подсказок: {MODE_LABELS[mode]}")

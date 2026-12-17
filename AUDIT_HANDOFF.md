@@ -9,7 +9,7 @@
 - Репозиторий: `https://github.com/blaise0107/domain-checker` (ветка `main`).
 - Стек: Python 3.14, PySide6 6.12, requests, paramiko 5.0, PyInstaller 6.22; exe ~54 МБ.
 - Локально: папка `07_Domain_Checker` рядом с остальными разделами проекта.
-- Тесты: `python -m unittest discover -s tests -v` — сейчас **56/56**.
+- Тесты: `python -m unittest discover -s tests -v` — сейчас **62/62**.
 - Версия приложения: **1.1.0** (`src/__init__.py`). Совместимость upstream (дек. 2026): nfqws2-keenetic 1.5.x, nfqws-keenetic-web 3.1.x (панель `:90` — только ссылка), strategy-selector 1.9.x (API `:8090`).
 - Сборка: `python -m PyInstaller build.spec --noconfirm` → `dist/DomainChecker.exe`.
 
@@ -84,6 +84,8 @@ Qwen всё-таки завершил аудит и выдал таблицу и
 Замечания Qwen без патчей (на усмотрение): `known_hosts.txt` может молча не сохраниться в read-only каталоге (Program Files) — TOFU тогда не persists; IDN-домены (пример.рф) пока отклоняются.
 
 Обновление 1.1.0 (дек. 2026): синхронизация с upstream nfqws2-keenetic 1.5.x / strategy-selector 1.9.x — списки обоих поколений и OpenWrt-пути, терминальные `cancelled`/`error` у BlockCheck, вердикты `cap16k`/`reset`/`refused`/`local_error`, DNS `blocked`, `enabled`/`include_subdomains` у правил DNS Server, свежий SSH-клиент на каждый порт, guards от битых `config.local.json`/`data/*.json`/`history.json` (в т.ч. `load_config` больше не падает на не-dict), `curl -o /dev/null` вместо `NUL`. **56 тестов.**
+
+Этап A после 1.1.0 (дек. 2026, бэкап: ветка `backup/pre-categories-v1.1.0` + тег `v1.1.0`): интерфейс по категориям без запутанности — ряд checkable-кнопок «Проверка / Что делать / Доказательства / Подводные камни / Панели и отчёт» под полем ввода; клик только прокручивает раздел (`ensureWidgetVisible`), страницы не прячутся. Левая панель обёрнута в `QScrollArea` (`self.left_scroll`), правая — `self.right_scroll`; выбор категории хранится в QSettings (`category`). Добавлены кнопка «Проверить снова» в карточке вердикта и строка-подсказка из 4 шагов для режима новичка (`_refresh_mode_hints`). **62 теста** (`tests/test_categories.py`). Следующий этап (B): подбор стратегии тестом с десктопа по SSH (временный nfqws2, без авто-применения) — делать отдельной веткой-бэкапом и с живой проверкой на роутере.
 
 ⚠️ Qwen в `chat.qwen.ai` уперся в stateless-песочницу: между вызовами интерпретатора файлы исчезают (`/tmp/dc` → `exists: False`), он циклился на повторной генерации полных файлов (~208k символов) и не выдал финальный структурированный ответ. Если будете просить модель что-то проверить кодом — сразу говорите, что песочница stateless, и просите только точечные diff-блоки текстом.
 

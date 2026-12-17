@@ -138,6 +138,41 @@ TOOLTIPS: dict[str, dict[str, str]] = {
         "intermediate": "Открыть nfqws-keenetic-web (:90).",
         "pro": "http://<host>:90",
     },
+    "cat_check": {
+        "novice": "Вернуться к полю ввода домена и вердикту проверки.",
+        "intermediate": "Перейти к результату проверки (вердикту).",
+        "pro": "Scroll left pane to verdict_frame",
+    },
+    "cat_actions": {
+        "novice": "Показать пошаговые действия: куда именно прописывать исправление.",
+        "intermediate": "Перейти к разделу «Куда именно прописывать».",
+        "pro": "Scroll right pane to actions header",
+    },
+    "cat_evidence": {
+        "novice": "Показать все проверки, которые сделало приложение.",
+        "intermediate": "Перейти к таблице доказательств.",
+        "pro": "Scroll left pane to evidence_box",
+    },
+    "cat_pitfalls": {
+        "novice": "Показать предупреждения и ловушки для этого сайта.",
+        "intermediate": "Перейти к предупреждениям и подводным камням.",
+        "pro": "Scroll left pane to warnings_box",
+    },
+    "cat_panels": {
+        "novice": "Показать кнопки панелей роутера, сохранения отчёта и копирования для ИИ.",
+        "intermediate": "Перейти к панелям и отчёту.",
+        "pro": "Scroll right pane to report_box",
+    },
+    "recheck": {
+        "novice": "Повторно проверить тот же домен — удобно после того, как выполнили шаги справа.",
+        "intermediate": "Повторить проверку текущего домена.",
+        "pro": "Re-run _on_check() with current input",
+    },
+    "novice_steps": {
+        "novice": "Короткий порядок действий для новичка. Видна только в режиме «Новичок».",
+        "intermediate": "Порядок действий: ввод → вердикт → шаги справа → повторная проверка.",
+        "pro": "Novice-only hint strip (visible in novice mode)",
+    },
     "hint_mode": {
         "novice": "Выберите, насколько подробные подсказки вам нужны: "
                   "«Новичок» — простыми словами, «Средний» — как раньше, "

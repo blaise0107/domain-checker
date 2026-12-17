@@ -12,6 +12,10 @@
 --qnum=301 + удаление цепочек nfqws_test_*) выполняется в finally и при
 любой ошибке; перед тестом фиксируются PID основного nfqws2, после —
 проверяется, что они живы, а тестовых процессов/цепочек не осталось.
+Тестовые процессы ищутся по имени (comm = nfqws2), а не по подстроке в
+cmdline — иначе собственная SSH-команда с маркером «--qnum=301» находит сама
+себя и убивает родительский sh. Фоновый запуск — обычный & со stdin из
+/dev/null: nohup/setsid на Keenetic Entware отсутствуют.
 """
 
 from __future__ import annotations
@@ -25,8 +29,13 @@ from typing import Any, Callable
 from ..config import ROUTER_PATHS
 
 TEST_QNUM = 301
-TEST_PORTS = "40000:40999"
+# Диапазон локальных портов проверочного curl. Широкий диапазон
+# (40000:40999) curl на Keenetic отвергает («option --local-port: is badly
+# used here»), поэтому держим короткий — 40000-40099.
+TEST_PORTS = "40000:40099"
+TEST_CURL_LOCAL_PORT = "40000-40099"
 TEST_CHAINS = ("nfqws_test_post", "nfqws_test_pre")
+TEST_LOG_PATH = "/tmp/dc_nfqws_test.log"
 IPT = "iptables -w -t mangle"
 
 Runner = Callable[..., dict[str, Any]]
@@ -198,11 +207,27 @@ def chains_off_script() -> str:
     return "\n".join(lines)
 
 
-def kill_test_processes_script() -> str:
+def _proc_match(only_test: bool) -> str:
+    """Проверка процесса по имени (comm = nfqws2), а не по подстроке в cmdline:
+    иначе собственная SSH-команда с маркером --qnum=301 сама себя находит."""
     marker = f"--qnum={TEST_QNUM}"
+    if only_test:
+        cond = (
+            f"[ \"$(cat \"$d/comm\" 2>/dev/null)\" = nfqws2 ] "
+            f"&& grep -qa -- '{marker}' \"$d/cmdline\""
+        )
+    else:
+        cond = (
+            f"[ \"$(cat \"$d/comm\" 2>/dev/null)\" = nfqws2 ] "
+            f"&& ! grep -qa -- '{marker}' \"$d/cmdline\""
+        )
+    return cond
+
+
+def kill_test_processes_script() -> str:
     return (
         "for d in /proc/[0-9]*; do "
-        f"if [ -f \"$d/cmdline\" ] && grep -qa -- '{marker}' \"$d/cmdline\" 2>/dev/null; "
+        f"if [ -f \"$d/cmdline\" ] && {_proc_match(True)} 2>/dev/null; "
         "then kill \"${d#/proc/}\" 2>/dev/null || true; fi; done; true"
     )
 
@@ -241,11 +266,22 @@ def chains_setup_script(mode: str, iface: str, iface_ip: str | None = None) -> s
     return "\n".join(lines)
 
 
+def build_launch_command(argv: list[str]) -> str:
+    """Фоновый запуск тестового nfqws2 на роутере без nohup/setsid
+    (на Keenetic Entware их нет): обычный & со скриптами в /dev/null."""
+    return (" ".join(shlex.quote(a) for a in argv)
+            + f" </dev/null >{TEST_LOG_PATH} 2>&1 & echo $!")
+
+
 def probe_command(host: str, pin_ip: str | None = None) -> str:
+    # HEAD вместо GET: нужна только сама возможность TLS+HTTP через DPI,
+    # тело не качаем (mistral отдаёт 12 КБ за >12 с — GET упирался в таймаут
+    # при уже полученном коде 200). Терпение: connect 10 с, общий лимит 25 с.
     parts = [
-        "curl", "-4", "-s", "-o", "/dev/null",
+        "curl", "-4", "-s", "-I", "-o", "/dev/null",
         "-w", "'%{http_code} %{time_total} %{size_download}'",
-        "--max-time", "12", "--local-port", TEST_PORTS,
+        "--connect-timeout", "10", "--max-time", "25",
+        "--local-port", TEST_CURL_LOCAL_PORT,
     ]
     if pin_ip:
         parts += ["--resolve", shlex.quote(f"{host}:443:{pin_ip}")]
@@ -291,14 +327,10 @@ _BIN_PROBE = (
 
 
 def _pids_script(only_test: bool) -> str:
-    marker_test = f"--qnum={TEST_QNUM}"
-    if only_test:
-        cond = f"grep -qa -- '{marker_test}' \"$d/cmdline\""
-    else:
-        cond = f"grep -qa 'nfqws2' \"$d/cmdline\" && ! grep -qa -- '{marker_test}' \"$d/cmdline\""
     return (
         "for d in /proc/[0-9]*; do "
-        f"if [ -f \"$d/cmdline\" ] && {cond} 2>/dev/null; then echo \"${{d#/proc/}}\"; fi; done; true"
+        f"if [ -f \"$d/cmdline\" ] && {_proc_match(only_test)} 2>/dev/null; "
+        "then echo \"${d#/proc/}\"; fi; done; true"
     )
 
 
@@ -407,10 +439,7 @@ class StrategyTester:
     # -- старт/стоп тестового процесса --
     def _start_test(self, candidate: Candidate) -> str | None:
         argv = build_test_argv(self.binary or "", self.base_tokens, candidate.steps)
-        command = (
-            "nohup " + " ".join(shlex.quote(a) for a in argv)
-            + " >/tmp/dc_nfqws_test.log 2>&1 & echo $!"
-        )
+        command = build_launch_command(argv)
         ok, out = self._exec_ok(command, timeout=15)
         pid = out.strip().splitlines()[-1].strip() if out.strip() else ""
         if not ok or not pid.isdigit():
@@ -433,7 +462,8 @@ class StrategyTester:
     def run(self, host: str, candidates: list[Candidate], pin_ip: str | None = None,
             repeats: int = 2, dry_run: bool = False,
             progress: Callable[[str], None] | None = None,
-            sleeper: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+            sleeper: Callable[[float], None] = time.sleep,
+            should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
         def say(text: str) -> None:
             if progress:
                 progress(text)
@@ -453,8 +483,7 @@ class StrategyTester:
                                   chains_setup_script("queue", self.iface, self.iface_ip)]
             for candidate in candidates:
                 argv = build_test_argv(self.binary, self.base_tokens, candidate.steps)
-                planned.append("nohup " + " ".join(shlex.quote(a) for a in argv)
-                               + " >/tmp/dc_nfqws_test.log 2>&1 & echo $!")
+                planned.append(build_launch_command(argv))
                 planned.append(probe_command(host, pin_ip))
                 planned.append(kill_test_processes_script())
             planned.append(cleanup_script())
@@ -463,6 +492,10 @@ class StrategyTester:
 
         results: list[StrategyResult] = []
         try:
+            if should_stop is not None and should_stop():
+                say("Остановлено пользователем до старта — убираю временные правила.")
+                outcome["cancelled"] = True
+                return outcome
             say("Ставлю временные правила: проверка без обхода…")
             ok, _ = self._exec_ok(chains_setup_script("bypass", self.iface, self.iface_ip), timeout=30)
             if not ok:
@@ -479,6 +512,10 @@ class StrategyTester:
                 raise RuntimeError("Не удалось включить тестовую очередь iptables.")
 
             for idx, candidate in enumerate(candidates, 1):
+                if should_stop is not None and should_stop():
+                    say("Остановлено пользователем — убираю временные правила.")
+                    outcome["cancelled"] = True
+                    break
                 say(f"Тестирую {idx}/{len(candidates)}: {candidate.name}")
                 result = StrategyResult(name=candidate.name, source=candidate.source,
                                         steps=candidate.steps)
@@ -498,6 +535,8 @@ class StrategyTester:
                         results.append(result)
                         continue
                     for _ in range(repeats):
+                        if should_stop is not None and should_stop():
+                            break
                         probe = self._probe(host, pin_ip)
                         result.tries += 1
                         result.codes.append(probe.code)
@@ -518,6 +557,19 @@ class StrategyTester:
                 outcome["cleanup"] = self.cleanup()
                 outcome["commands"] = list(self.commands_log)
         return outcome
+
+
+class RouterClientAdapter:
+    """Тонкая обёртка над RouterClient для StrategyTester (exec без кэша + cat)."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def exec_uncached(self, command: str, timeout: float | None = None) -> dict[str, Any]:
+        return self._client.exec_uncached(command, timeout=timeout)
+
+    def cat(self, path: str) -> dict[str, Any]:
+        return self._client.cat(path)
 
 
 def make_tester(client: Any) -> StrategyTester:

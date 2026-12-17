@@ -18,6 +18,7 @@ from src.core.strategy_tester import (  # noqa: E402
 )
 from src.ui.bulk_dialog import BulkDialog  # noqa: E402
 from src.ui.main_window import MainWindow  # noqa: E402
+from src.ui.strategy_dialog import StrategyDialog  # noqa: E402
 from src.core.knowledge import Knowledge  # noqa: E402
 
 
@@ -141,6 +142,27 @@ class StrategyTesterLogicTests(unittest.TestCase):
         self.assertTrue(outcome["commands"])
         self.assertTrue(any("--qnum=301" in c for c in outcome["commands"]))
 
+    def test_should_stop_cancels_and_cleans_up(self):
+        calls = []
+
+        def runner(command, timeout=None):
+            calls.append(command)
+            return {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
+
+        tester = StrategyTester(runner, lambda: 'ISP_INTERFACE="eth3"\nNFQWS_BASE_ARGS=""')
+        tester.binary = "/opt/usr/bin/nfqws2"
+        tester.iface = "eth3"
+        tester.base_tokens = []
+        tester.main_pids = ["715"]
+        # Всегда «остановлено»: прогон должен завершиться до любых кандидатов,
+        # но уборка в finally обязана отработать.
+        outcome = tester.run(
+            "example.com", [], repeats=1, dry_run=False,
+            should_stop=lambda: True, sleeper=lambda _s: None)
+        self.assertTrue(outcome.get("cancelled"))
+        self.assertEqual(outcome.get("results"), [])
+        self.assertTrue(any("nfqws_test_post" in c for c in calls))
+
     def test_build_test_argv_drops_main_queue(self):
         argv = build_test_argv("/opt/usr/bin/nfqws2", ["--qnum=300", "--hostlist=x"], ["--lua-desync=fake:blob=x"])
         self.assertIn("--qnum=301", argv)
@@ -170,6 +192,16 @@ class BulkDialogSmokeTests(unittest.TestCase):
     def test_main_window_has_bulk_and_strategy_buttons(self):
         self.assertEqual(self.window.bulk_btn.text(), "Массовая проверка")
         self.assertEqual(self.window.strategy_btn.text(), "Подбор стратегии")
+
+    def test_strategy_dialog_controls_exist(self):
+        dialog = StrategyDialog(self.window.cfg, "example.com", self.window)
+        try:
+            self.assertEqual(dialog.live_btn.text(), "Запустить живой тест…")
+            self.assertFalse(dialog.live_btn.isEnabled())
+            self.assertFalse(dialog.copy_btn.isEnabled())
+            self.assertTrue(dialog.prepare_btn.isEnabled())
+        finally:
+            dialog.close()
 
 
 if __name__ == "__main__":

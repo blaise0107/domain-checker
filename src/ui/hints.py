@@ -203,6 +203,11 @@ TOOLTIPS: dict[str, dict[str, str]] = {
         "intermediate": "Открыть тест подбора nfqws2-стратегии (dry-run по умолчанию).",
         "pro": "Open StrategyDialog; StrategyTester (qnum 301)",
     },
+    "strategy_live": {
+        "novice": "Запускает на роутере временный тест нескольких стратегий и показывает, какие из них реально открывают сайт. Основной nfqws2 и конфиг не меняются; после теста всё убирается автоматически.",
+        "intermediate": "Live strategy test: temp nfqws2 qnum=301, probe via curl from ports 40000-40099, cleanup always.",
+        "pro": "StrategyTester.run(dry_run=False); cleanup verified (chains/PIDs/main alive)",
+    },
     "hint_mode": {
         "novice": "Выберите, насколько подробные подсказки вам нужны: "
                   "«Новичок» — простыми словами, «Средний» — как раньше, "

@@ -231,7 +231,7 @@ class RouterClient:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.session = requests.Session()
-        self.session.headers.update({"User-Agent": "DomainChecker/1.1.0"})
+        self.session.headers.update({"User-Agent": "DomainChecker/1.2.0"})
         self._ssh_cache: dict[str, dict[str, Any]] = {}
         self._ssh_failure: str | None = None
         self._ssh_mitm: bool = False

@@ -23,10 +23,12 @@ from ..core.knowledge import Knowledge
 from ..core.normalize import candidate_hosts, normalize_domain
 from ..core.report import add_history, build_markdown, load_history
 from ..core.router import RouterClient
+from .bulk_dialog import BulkDialog
 from .detail_dialogs import EvidenceDialog, KnowledgeDialog, PitfallsDialog
 from .hints import (
     MODE_LABELS, action_note, ai_prompt, mode_of, normalize_mode, tooltip, verdict_text,
 )
+from .strategy_dialog import StrategyDialog
 from .terminal import TerminalDialog
 
 LEVEL_COLORS = {
@@ -286,6 +288,16 @@ class MainWindow(QMainWindow):
         self.history_btn.clicked.connect(self._on_history)
         self.history_btn.setToolTip(tooltip("history", mode))
         top.addWidget(self.history_btn)
+        self.bulk_btn = QPushButton("Массовая проверка")
+        self.bulk_btn.setProperty("class", "secondary")
+        self.bulk_btn.clicked.connect(self._on_bulk)
+        self.bulk_btn.setToolTip(tooltip("bulk_open", mode))
+        top.addWidget(self.bulk_btn)
+        self.strategy_btn = QPushButton("Подбор стратегии")
+        self.strategy_btn.setProperty("class", "secondary")
+        self.strategy_btn.clicked.connect(self._on_strategy)
+        self.strategy_btn.setToolTip(tooltip("strategy_open", mode))
+        top.addWidget(self.strategy_btn)
         root.addLayout(top)
 
         # Категории: простая навигация по разделам одного окна (без вкладок
@@ -319,7 +331,7 @@ class MainWindow(QMainWindow):
         self.novice_hint = QLabel(
             "Как пользоваться: 1) введите домен и нажмите «Проверить»  "
             "2) прочитайте вердикт слева  3) выполните шаги в разделе «Что делать»  "
-            "4) нажмите «Проверить снова»."
+            "4) нажмите «Проверить снова». Для списка сайтов — «Массовая проверка»."
         )
         self.novice_hint.setWordWrap(True)
         self.novice_hint.setStyleSheet("color: #546e7a; font-style: italic;")
@@ -691,6 +703,7 @@ class MainWindow(QMainWindow):
             (self.input, "domain"), (self.domain_lbl, "domain"), (self.check_btn, "check"),
             (self.mode_combo, "hint_mode"), (self.mode_lbl, "hint_mode"),
             (self.term_btn, "terminal"), (self.settings_btn, "settings"), (self.history_btn, "history"),
+            (self.bulk_btn, "bulk_open"), (self.strategy_btn, "strategy_open"),
             (self.evidence_table, "evidence"), (self.evidence_box, "evidence"),
             (self.evidence_open, "open_evidence"),
             (self.warnings_browser, "warnings"), (self.warnings_box, "warnings"),
@@ -756,3 +769,14 @@ class MainWindow(QMainWindow):
 
     def _on_history(self) -> None:
         HistoryDialog(self).exec()
+
+    def _on_bulk(self) -> None:
+        BulkDialog(self.cfg, self.knowledge, self).exec()
+
+    def _on_strategy(self) -> None:
+        raw = self.input.text().strip()
+        host = normalize_domain(raw) or (self.verdict.domain if self.verdict else None)
+        if not host:
+            QMessageBox.information(self, "Нет домена", "Сначала введите домен в поле выше или выполните проверку.")
+            return
+        StrategyDialog(self.cfg, host, self).exec()

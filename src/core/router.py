@@ -457,6 +457,12 @@ class RouterClient:
     def ssh_read(self, command: str) -> dict[str, Any]:
         if command in self._ssh_cache:
             return self._ssh_cache[command]
+        result = self.exec_uncached(command)
+        self._ssh_cache[command] = result
+        return result
+
+    def exec_uncached(self, command: str, timeout: float | None = None) -> dict[str, Any]:
+        """Выполнить SSH-команду без кэша (для тестовых команд подбора стратегии)."""
         if self._ssh_failure:
             return {"ok": False, "error": self._ssh_failure, "stdout": "", "stderr": ""}
         if not self._connect_ssh():
@@ -465,7 +471,8 @@ class RouterClient:
                     "stdout": "", "stderr": "", "mitm": self._ssh_mitm}
 
         try:
-            _, stdout, stderr = self._ssh_client.exec_command(command, timeout=self.cfg.ssh_timeout)
+            _, stdout, stderr = self._ssh_client.exec_command(
+                command, timeout=timeout or self.cfg.ssh_timeout)
             out = stdout.read().decode("utf-8", "replace")
             err = stderr.read().decode("utf-8", "replace")
             exit_code = stdout.channel.recv_exit_status()
@@ -477,7 +484,6 @@ class RouterClient:
                           "exit_code": exit_code}
         except (paramiko.SSHException, OSError) as exc:
             result = {"ok": False, "error": str(exc), "stdout": "", "stderr": ""}
-        self._ssh_cache[command] = result
         return result
 
     def _connect_ssh(self) -> bool:

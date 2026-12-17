@@ -117,6 +117,8 @@ ROUTER_PATHS = {
     "list_general_openwrt": "/etc/nfqws2/lists/list-general.list",
     "dnsserver": "/opt/etc/nfqws2-strategy/dnsserver.json",
     "dnsserver_openwrt": "/etc/nfqws2-strategy/dnsserver.json",
+    "nfqws2_conf": "/opt/etc/nfqws2/nfqws2.conf",
+    "nfqws2_conf_openwrt": "/etc/nfqws2/nfqws2.conf",
     "init_entware": "/opt/etc/init.d/S51nfqws2",
     "init_openwrt": "/etc/init.d/nfqws2-keenetic",
 }

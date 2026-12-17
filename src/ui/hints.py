@@ -173,6 +173,36 @@ TOOLTIPS: dict[str, dict[str, str]] = {
         "intermediate": "Порядок действий: ввод → вердикт → шаги справа → повторная проверка.",
         "pro": "Novice-only hint strip (visible in novice mode)",
     },
+    "bulk_open": {
+        "novice": "Открывает окно массовой проверки: вставьте список сайтов — приложение проверит каждый и покажет план «куда прописывать».",
+        "intermediate": "Массовая проверка доменов и формирование плана SNI/DNS.",
+        "pro": "Open BulkDialog; parse_domain_list() → check_bulk_domains()",
+    },
+    "bulk_input": {
+        "novice": "Вставьте адреса по одному на строку (пустые строки и # игнорируются). Максимум 100 доменов.",
+        "intermediate": "Список доменов/URL по одному на строку.",
+        "pro": "QPlainTextEdit → parse_domain_list(text, limit=100)",
+    },
+    "bulk_check": {
+        "novice": "Только проверяет сайты и составляет план. На роутер ничего не записывает.",
+        "intermediate": "Run read-only bulk checks and build plan.",
+        "pro": "BulkCheckWorker: sequential collect()+analyze()",
+    },
+    "bulk_copy": {
+        "novice": "Копирует готовые команды для роутера. Их можно выполнить вручную в терминале.",
+        "intermediate": "Копировать shell-команды плана в буфер обмена.",
+        "pro": "build_write_commands(plan) → clipboard",
+    },
+    "bulk_apply": {
+        "novice": "Записывает только уверенные SNI/DNS-домены после дополнительного подтверждения. Перед записью делается резервная копия списков.",
+        "intermediate": "Apply confirmed SNI/DNS plan with backup and verification.",
+        "pro": "apply_plan(): backup → writes → nfqws2 restart → verify",
+    },
+    "strategy_open": {
+        "novice": "Открывает подбор рабочей стратегии обхода для текущего домена. Сначала покажет команды без выполнения.",
+        "intermediate": "Открыть тест подбора nfqws2-стратегии (dry-run по умолчанию).",
+        "pro": "Open StrategyDialog; StrategyTester (qnum 301)",
+    },
     "hint_mode": {
         "novice": "Выберите, насколько подробные подсказки вам нужны: "
                   "«Новичок» — простыми словами, «Средний» — как раньше, "
